@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/evcc-io/evcc/api"
 	"github.com/evcc-io/evcc/util"
 	"github.com/stretchr/testify/assert"
@@ -208,4 +209,40 @@ func TestCircuitPowersFailure(t *testing.T) {
 	require.ErrorContains(t, pc.Update(nil), "circuit powers")
 	assert.Equal(t, 5.0, c.GetMaxPhaseCurrent(), "unsigned current")
 	assert.Equal(t, 1000.0, pc.GetChargePower(), "parent updated")
+}
+
+// TestCircuitPowerFailureTimeout verifies that a meter failing on power applies the timeout guard to its currents
+func TestCircuitPowerFailureTimeout(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	m := struct {
+		*api.MockMeter
+		*api.MockPhaseCurrents
+	}{api.NewMockMeter(ctrl), api.NewMockPhaseCurrents(ctrl)}
+
+	c, err := New(util.NewLogger("foo"), "foo", 16, 0, m, time.Minute)
+	require.NoError(t, err)
+
+	m.MockMeter.EXPECT().CurrentPower().Return(0.0, nil)
+	m.MockPhaseCurrents.EXPECT().Currents().Return(0.0, 0.0, 0.0, nil)
+	require.NoError(t, c.Update(nil))
+
+	// meter offline within the timeout keeps the last reading
+	m.MockMeter.EXPECT().CurrentPower().Return(0.0, backoff.Permanent(errors.New("timeout")))
+	require.ErrorContains(t, c.Update(nil), "circuit power")
+	assert.Equal(t, 16.0, c.ValidateCurrent(0, 16), "within timeout")
+
+	// meter offline beyond the timeout
+	c.powerUpdated = c.powerUpdated.Add(-2 * time.Minute)
+	c.currentUpdated = c.currentUpdated.Add(-2 * time.Minute)
+
+	m.MockMeter.EXPECT().CurrentPower().Return(0.0, backoff.Permanent(errors.New("timeout")))
+	require.ErrorContains(t, c.Update(nil), "circuit power")
+	assert.Equal(t, 0.0, c.ValidateCurrent(0, 16), "beyond timeout")
+
+	// meter back online
+	m.MockMeter.EXPECT().CurrentPower().Return(0.0, nil)
+	m.MockPhaseCurrents.EXPECT().Currents().Return(5.0, 5.0, 5.0, nil)
+	require.NoError(t, c.Update(nil))
+	assert.Equal(t, 11.0, c.ValidateCurrent(0, 16), "recovered")
 }

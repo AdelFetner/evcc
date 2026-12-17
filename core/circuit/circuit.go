@@ -284,6 +284,10 @@ func (c *Circuit) updateMeters() error {
 		c.powerUpdated = time.Now()
 	} else {
 		c.overloadOnError(c.powerUpdated, &c.power)
+		// the currents are not read either, they must not stay valid past the timeout
+		if api.HasCap[api.PhaseCurrents](c.meter) {
+			c.overloadOnError(c.currentUpdated, &c.current)
+		}
 		return fmt.Errorf("circuit power: %w", err)
 	}
 
